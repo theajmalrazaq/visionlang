@@ -1,0 +1,76 @@
+// Vision Language Program (Submission Demo)
+// Covers: num, dec, char, text, truth, arithmetic, relational, logical,
+// if/else, nested if, recall/trace/base, cycle, hold, act-hold,
+// func (with overloading & giveup), arrays, and show.
+
+quest VisionQuest {
+    func num boost(num level) {
+        giveup level * 2;
+    }
+
+    func num boost(num level, num bonus) {
+        giveup (level * 2) + bonus;
+    }
+
+    func void greet(text hero) {
+        show("Identity restored: " + hero);
+        giveup;
+    }
+
+    num power = 10 + 5 * 2;
+    dec syncRate = 98.5;
+    char code = 'V';
+    text name = "White Vision";
+    truth active = true;
+
+    greet(name);
+    show(code);
+    show(syncRate);
+
+    if (active and power >= 20) {
+        if (not false) {
+            show("Mind stone online");
+        }
+    } else {
+        show("System offline");
+    }
+
+    num mode = 2;
+    recall (mode) {
+        trace 1:
+            show("Mode: Stealth");
+            halt;
+        trace 2:
+            show("Mode: Quest");
+            halt;
+        base:
+            show("Mode: Idle");
+    }
+
+    num shards[3] = {10, 20, 30};
+    shards[1] = boost(shards[1]);
+    show(shards[1]);
+
+    num total = 0;
+    cycle (num i = 0; i < 3; i += 1) {
+        if (i == 1) {
+            next;
+        }
+        total += shards[i];
+    }
+    show(total);
+
+    num w = 0;
+    hold (w < 2) {
+        w += 1;
+    }
+    show(w);
+
+    num d = 0;
+    act {
+        d += 1;
+    } hold (d < 2);
+    show(d);
+
+    show(boost(5, 3));
+}
