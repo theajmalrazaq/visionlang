@@ -167,7 +167,8 @@ public:
             } else if (op == "ADD") {
                 const Value& a = regs[ops[1]];
                 const Value& b = regs[ops[2]];
-                if (a.type == VAL_STR && b.type == VAL_STR) regs[ops[0]] = Value::makeStr(a.strVal + b.strVal);
+                // text + anything joins them as text (hear() turns "4" into a number)
+                if (a.type == VAL_STR || b.type == VAL_STR) regs[ops[0]] = Value::makeStr(valToString(a) + valToString(b));
                 else if (a.type == VAL_REAL || b.type == VAL_REAL) regs[ops[0]] = Value::makeReal(asDouble(a) + asDouble(b));
                 else regs[ops[0]] = Value::makeInt(a.intVal + b.intVal);
             } else if (op == "SUB") {
