@@ -1,0 +1,31 @@
+// Vision Loop Optimization Demo (Phase 6)
+// Run: ./vision Test/loop_demo.vis --phases --run   and type 2 then 3
+// Look for "Loop Optimization" in Phase 6: a * k and a + 1 are moved out of their loops.
+quest LoopDemo {
+    num a;
+    num k;
+    hear(a);
+    hear(k);
+
+    num s = 0;
+    cycle (num i = 0; i < 5; i += 1) {
+        s += a * k + i;          // a * k never changes in the loop -> moved before the loop
+    }
+    show(s);                     // a=2, k=3 -> 40
+
+    num j = 0;
+    num m = 0;
+    hold (j < 3) {
+        j += 1;
+        if (j == 2) {
+            next;                // skip j == 2
+        }
+        m += a + 1;              // a + 1 is loop-invariant
+    }
+    show(m);                     // a=2 -> 6
+
+    act {
+        a -= 1;                  // a changes here, so nothing using a is moved
+    } hold (a > 0);
+    show(a);                     // 0
+}

@@ -284,6 +284,159 @@ class TACOptimizer {
         return out;
     }
 
+    // A constant operand (number, decimal, string, char or truth literal).
+    static bool isConstantOperand(const string& s) {
+        if (s.empty() || s == "true" || s == "false") return true;
+        char c = s[0];
+        return isdigit((unsigned char)c) || c == '-' || c == '"' || c == '\'';
+    }
+
+    static bool isJump(const string& op) {
+        return op == "GOTO" || op == "IF_FALSE" || op == "IF_TRUE";
+    }
+
+    // LOOP OPTIMIZATION: loop-invariant code motion.
+    // A loop is found from a back edge: a jump to a LABEL that is ABOVE the jump.
+    // The loop body is from that label to the LAST jump back to it.
+    // An instruction "t = x op y" inside the loop is invariant when x and y are
+    // constants, or variables that are never changed inside the loop.
+    // Invariant instructions are moved to just before the loop label, so they
+    // run once instead of on every iteration. Division/modulo are not moved
+    // (they could fail with zero even if the loop body never runs).
+    TACList loopInvariantCodeMotion(const TACList& code) {
+        size_t n = code.size();
+        TACInstr* list = new TACInstr[n];
+        bool* hoisted = new bool[n];
+        int* moveTo = new int[n];
+        for (size_t i = 0; i < n; i++) {
+            list[i] = code[i];
+            hoisted[i] = false;
+            moveTo[i] = -1;
+        }
+
+        int loops = 0;
+        int moved = 0;
+        for (size_t h = 0; h < n; h++) {
+            if (list[h].op != "LABEL") continue;
+            // last back edge to this label
+            size_t end = 0;
+            for (size_t j = h + 1; j < n; j++) {
+                if (list[j].op == "FUNC_END") break;
+                if (isJump(list[j].op) && list[j].result == list[h].result) end = j;
+            }
+            if (end == 0) continue;
+            loops++;
+
+            // every name that gets a new value inside the loop
+            StringSet changedInLoop;
+            for (size_t k = h; k <= end; k++) {
+                if (!list[k].result.empty() && list[k].op != "LABEL" && !isJump(list[k].op)) {
+                    changedInLoop.insert(list[k].result);
+                }
+            }
+
+            StringSet invariantTemps;
+            bool found = true;
+            while (found) {
+                found = false;
+                for (size_t k = h + 1; k <= end; k++) {
+                    const TACInstr& ins = list[k];
+                    if (hoisted[k] || !isTemp(ins.result)) continue;
+                    bool candidate = (ins.op == "BINOP" && ins.binOp != "/" && ins.binOp != "%") || ins.op == "UNARY";
+                    if (!candidate) continue;
+
+                    bool invariant = true;
+                    for (int side = 0; side < 2; side++) {
+                        string v = (side == 0) ? ins.arg1 : ins.arg2;
+                        if (ins.op == "UNARY" && side == 0) continue;   // arg1 is the operator
+                        if (isConstantOperand(v)) continue;
+                        if (invariantTemps.contains(v)) continue;
+                        if (changedInLoop.contains(v)) invariant = false;
+                    }
+                    if (!invariant) continue;
+
+                    hoisted[k] = true;
+                    moveTo[k] = (int)h;
+                    invariantTemps.insert(ins.result);
+                    moved++;
+                    found = true;
+                }
+            }
+        }
+
+        TACList out;
+        for (size_t i = 0; i < n; i++) {
+            // put the moved instructions in front of their loop label
+            for (size_t k = 0; k < n; k++) {
+                if (hoisted[k] && moveTo[k] == (int)i) out.push_back(list[k]);
+            }
+            if (!hoisted[i]) out.push_back(list[i]);
+        }
+        delete[] list;
+        delete[] hoisted;
+        delete[] moveTo;
+
+        if (moved) {
+            passesLog_.push_back("Loop Optimization: found " + to_string(loops) + " loop(s), moved " +
+                                 to_string(moved) + " loop-invariant instruction(s) out of the loop");
+        }
+        return out;
+    }
+
+    // GLOBAL OPTIMIZATION (works across basic blocks):
+    //  1. remove unreachable code after 'goto' / 'return' (until the next label)
+    //  2. remove a jump whose target label is the very next instruction
+    //  3. remove labels that no jump uses (this joins basic blocks together)
+    TACList globalOptimization(const TACList& code) {
+        int unreachable = 0;
+        int jumps = 0;
+        int labels = 0;
+
+        // 1. unreachable code
+        TACList step1;
+        bool dead = false;
+        for (size_t i = 0; i < code.size(); i++) {
+            const TACInstr& ins = code[i];
+            if (ins.op == "LABEL" || ins.op == "FUNC_BEGIN" || ins.op == "FUNC_END") dead = false;
+            if (dead) { unreachable++; continue; }
+            step1.push_back(ins);
+            if (ins.op == "GOTO" || ins.op == "RETURN") dead = true;
+        }
+
+        // 2. jump to the next instruction
+        TACList step2;
+        for (size_t i = 0; i < step1.size(); i++) {
+            const TACInstr& ins = step1[i];
+            if (isJump(ins.op) && i + 1 < step1.size() &&
+                step1[i + 1].op == "LABEL" && step1[i + 1].result == ins.result) {
+                jumps++;
+                continue;
+            }
+            step2.push_back(ins);
+        }
+
+        // 3. unused labels
+        StringSet usedLabels;
+        for (size_t i = 0; i < step2.size(); i++) {
+            if (isJump(step2[i].op)) usedLabels.insert(step2[i].result);
+        }
+        TACList out;
+        for (size_t i = 0; i < step2.size(); i++) {
+            if (step2[i].op == "LABEL" && !usedLabels.contains(step2[i].result)) {
+                labels++;
+                continue;
+            }
+            out.push_back(step2[i]);
+        }
+
+        if (unreachable || jumps || labels) {
+            passesLog_.push_back("Global Optimization: removed " + to_string(unreachable) + " unreachable instr(s), " +
+                                 to_string(jumps) + " useless jump(s), " + to_string(labels) +
+                                 " unused label(s) (merged basic blocks)");
+        }
+        return out;
+    }
+
     BasicBlockList buildCFG(const TACList& code) {
         BasicBlockList blocks;
         BasicBlock cur;
@@ -340,6 +493,8 @@ public:
             code = cse(code);
             code = strengthReduction(code);
             code = deadCodeElimination(code);
+            code = loopInvariantCodeMotion(code);
+            code = globalOptimization(code);
         }
         OptimizationReport rep;
         rep.originalCount = original_.size();
