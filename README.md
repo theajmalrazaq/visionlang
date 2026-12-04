@@ -19,22 +19,24 @@ Vision uses short, easy-to-speak keywords:
 | :---: | :--- | :--- |
 | **1** | Language Specification, BNF Grammar, Chomsky Hierarchy | [docs/VISION_LANGUAGE_SPEC.md](docs/VISION_LANGUAGE_SPEC.md) |
 | **2** | Lexical Analysis (Two-buffer sentinel + DFA/FSM) | [cpp/tokens.hpp](cpp/tokens.hpp), [cpp/lexer.hpp](cpp/lexer.hpp) |
-| **3** | Syntax Analysis (LL(1) Recursive Descent + FIRST/FOLLOW) | [cpp/ast.hpp](cpp/ast.hpp), [cpp/parser.hpp](cpp/parser.hpp), [cpp/grammar_tools.hpp](cpp/grammar_tools.hpp) |
+| **3** | Syntax Analysis (Recursive Descent, FIRST/FOLLOW, LL(1) table, LR(0)/SLR(1)/CLR(1)/LALR(1) tables, shift-reduce & operator-precedence parsing) | [cpp/ast.hpp](cpp/ast.hpp), [cpp/parser.hpp](cpp/parser.hpp), [cpp/grammar_tools.hpp](cpp/grammar_tools.hpp), [cpp/lr_tables.hpp](cpp/lr_tables.hpp) |
 | **4** | Semantic Analysis, Symbol Table, SDT & Expression DAG | [cpp/semantic.hpp](cpp/semantic.hpp) |
 | **5** | Intermediate Code Generation (Three-Address Code / TAC) | [cpp/tac.hpp](cpp/tac.hpp) |
-| **6** | Code Optimization (CFG, Folding, Propagation, CSE, DCE) | [cpp/optimizer.hpp](cpp/optimizer.hpp) |
-| **7** | Target Code Generation (`VisionASM`) & `VisionVM` | [cpp/codegen.hpp](cpp/codegen.hpp), [cpp/vm.hpp](cpp/vm.hpp), [cpp/main.cpp](cpp/main.cpp) |
+| **6** | Code Optimization (CFG, Folding, Propagation, CSE, DCE, Strength Reduction, Loop-Invariant Code Motion, Global Optimization, DAG-based Optimization) | [cpp/optimizer.hpp](cpp/optimizer.hpp), [cpp/dag.hpp](cpp/dag.hpp) |
+| **7** | Target Code Generation (`VisionASM`, register allocation, cost model, DAG-based code generation) & `VisionVM` | [cpp/codegen.hpp](cpp/codegen.hpp), [cpp/vm.hpp](cpp/vm.hpp), [cpp/main.cpp](cpp/main.cpp) |
 
 ## Project Structure
 ```text
 .
 ├── cpp/                        # C++17 compiler & VisionVM (heap linked lists, zero STL containers)
 ├── docs/
-│   └── VISION_LANGUAGE_SPEC.md # Formal grammar & phase documentation
+│   ├── VISION_LANGUAGE_SPEC.md # Formal grammar & phase documentation
+│   └── screenshots/            # Terminal captures used in this README
 ├── Test/
 │   ├── program.vis             # Main sample program (all features)
 │   ├── input_demo.vis          # hear (input) + show (output)
-│   ├── optimizer_demo.vis      # Phase 6 demo: folding, propagation, CSE, strength reduction
+│   ├── optimizer_demo.vis      # Phase 6 demo: folding, propagation, CSE, strength reduction, DAG
+│   ├── loop_demo.vis           # Phase 6 demo: loop-invariant code motion, global optimization
 │   ├── scope_demo.vis          # Variable shadowing in nested blocks
 │   ├── error_lexical.vis       # Expected lexical errors
 │   ├── error_syntax.vis        # Expected syntax errors
@@ -44,6 +46,17 @@ Vision uses short, easy-to-speak keywords:
 ```
 
 ## Build & Run (Linux / macOS)
+Prerequisites: `g++` (C++17), `make`, `git`.
+```bash
+# Ubuntu / Debian
+sudo apt update && sudo apt install -y g++ make git
+# Fedora:  sudo dnf install -y gcc-c++ make git
+# macOS:   xcode-select --install
+
+g++ --version            # check the compiler
+git clone https://github.com/theajmalrazaq/visionlang.git
+cd visionlang
+```
 ```bash
 # Build the compiler
 make
@@ -110,7 +123,9 @@ g++ -std=c++17 -O2 -Wall -Icpp cpp\main.cpp -o vision.exe
 | `./vision.exe Test/program.vis --run` | `Identity restored: White Vision`, `V`, `98.5`, `Mind stone online`, `Mode: Quest`, `40`, `40`, `2`, `2`, `13` |
 | `./vision.exe Test/input_demo.vis --run` | Asks for age and name (type them and press Enter) |
 | `./vision.exe Test/optimizer_demo.vis --phases --run` | Type `3`, `4`, `10` → prints `10 7 7 6 4 14`; compare *ORIGINAL TAC* with *Optimized TAC* |
+| `./vision.exe Test/loop_demo.vis --phases --run` | Type `2`, `3` → prints `40 6 0`; Phase 6 shows *Loop Optimization* (`t2 = a * k` moved before the loop) |
 | `./vision.exe Test/scope_demo.vis --run` | `99 1 0 1 7` (one per line) |
+| `./vision.exe --grammar` | Phase 3 theory: FIRST/FOLLOW, LL(1) table, LR(0)/SLR(1)/CLR(1)/LALR(1) item sets & tables, shift-reduce and operator-precedence traces |
 | `./vision.exe Test/error_lexical.vis --run` | 2 × `LexicalError` |
 | `./vision.exe Test/error_syntax.vis --run` | 2 × `SyntaxError` |
 | `./vision.exe Test/error_semantic.vis --run` | 7 × `SemanticError` |
@@ -121,7 +136,43 @@ In PowerShell, use `.\vision.exe` and `Test\...` instead of `./vision.exe` and `
 | Option | Meaning |
 | :--- | :--- |
 | `--run` | Run the compiled program in VisionVM |
-| `--phases` | Print the output of every compiler phase (tokens, FIRST/FOLLOW, symbol table, SDT trace, DAG, TAC, CFG, optimized TAC, VisionASM) |
+| `--phases` | Print the output of every compiler phase (tokens, grammar theory, symbol table, SDT trace, DAG, TAC, CFG, block DAGs, optimized TAC, VisionASM, DAG-based code) |
+| `--grammar` | Print only the Phase 3 parsing theory (no `.vis` file needed) |
+
+## Screenshots
+Terminal captures from real runs of the compiler (Git Bash on Windows looks the same).
+
+**Build and run the sample program**
+
+![Build and run](docs/screenshots/01_build_and_run.png)
+
+**Input with `hear()`**
+
+![Input demo](docs/screenshots/02_input_demo.png)
+
+**Lexical, syntax and semantic error detection**
+
+![Errors](docs/screenshots/03_errors.png)
+
+**Phase 3 – SLR(1) and LALR(1) parsing tables** (`./vision.exe --grammar`)
+
+![SLR and LALR tables](docs/screenshots/04_slr_lalr_tables.png)
+
+**Phase 3 – Shift-reduce parsing and operator-precedence parsing**
+
+![Shift-reduce parse](docs/screenshots/05_shift_reduce.png)
+
+**Phase 6 – Loop-invariant code motion and global optimization**
+
+![Optimization](docs/screenshots/06_optimization.png)
+
+**Phase 6/7 – Block DAGs and DAG-based code generation**
+
+![DAG](docs/screenshots/07_dag.png)
+
+**Demo programs**
+
+![Demo programs](docs/screenshots/08_tests.png)
 
 ### Common problems
 - **`g++: command not found`** – the compiler folder is not in PATH, or the terminal was opened before you changed PATH. Open a new terminal.

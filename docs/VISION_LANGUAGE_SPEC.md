@@ -141,7 +141,7 @@ Source (.vis)
 [Phase 5: TAC Generator] ─────────────► Three-Address Code (TAC)
    │
    ▼
-[Phase 6: Optimizer (CFG/CSE/DCE)] ───► Optimized TAC
+[Phase 6: Optimizer (CFG/CSE/DCE/Loop/Global/DAG)] ► Optimized TAC
    │
    ▼
 [Phase 7: Target Codegen] ────────────► VisionASM Target Code ──► [VisionVM]
@@ -160,9 +160,17 @@ Source (.vis)
 
 ---
 
-## Phase 3: Syntax Analysis (`cpp/parser.hpp`, `cpp/grammar_tools.hpp`)
+## Phase 3: Syntax Analysis (`cpp/parser.hpp`, `cpp/grammar_tools.hpp`, `cpp/lr_tables.hpp`)
 - **Recursive Descent LL(1) Parser:** one function per grammar rule, with panic-mode recovery that skips to `;`, `}` or a statement keyword. See `Test/error_syntax.vis`.
-- **Grammar Theory Demonstrator:** `grammar_tools.hpp` computes and prints the `FIRST` and `FOLLOW` sets of the LL(1) expression grammar (`--phases`).
+- **LL(1) theory (`grammar_tools.hpp`):** left-recursion elimination and left factoring of the expression grammar, `FIRST`/`FOLLOW` sets and the LL(1) parsing table `M[A, a]` (0 conflicts → the grammar is LL(1)).
+- **Bottom-up theory (`lr_tables.hpp`)** on the classic grammar `E -> E + T | T`, `T -> T * F | F`, `F -> ( E ) | id`:
+  - **LR(0):** canonical collection of LR(0) item sets (12 states, CLOSURE/GOTO) and the LR(0) table. It has 2 shift/reduce conflicts (`s8/r2`, `s8/r1`), so the grammar is **not** LR(0).
+  - **SLR(1):** same states, reduce `A -> α` only on `FOLLOW(A)` → 0 conflicts.
+  - **CLR(1):** canonical LR(1) item sets with lookaheads (22 states) and the CLR(1) table → 0 conflicts.
+  - **LALR(1):** LR(1) states with the same core are merged (22 → 12 states) → 0 conflicts.
+  - **Shift-reduce parsing:** full stack/input/action trace of `id + id * id` with the SLR(1) table.
+  - **Operator-precedence parsing:** precedence relation table (`<`, `>`, `=`) and a parse trace of `id + id * id`.
+- Run `./vision --grammar` to print all of this without a source file (also printed by `--phases`).
 
 ---
 
@@ -188,20 +196,24 @@ Shadowed variables get a unique TAC name (`x__1`) so an inner `x` never overwrit
 
 ---
 
-## Phase 6: Code Optimization (`cpp/optimizer.hpp`)
-Runs 3 rounds of the passes below and prints the original and optimized TAC:
+## Phase 6: Code Optimization (`cpp/optimizer.hpp`, `cpp/dag.hpp`)
+Runs 3 rounds of the passes below and prints the original and optimized TAC (with a log line for each pass that changed something):
 - **Basic Blocks & CFG:** Splits TAC at leaders/jumps and links successor blocks (printed as `B0 -> B4, B1`).
 - **Constant Folding:** Evaluates constant expressions at compile time (e.g., `2 * 3 + 4` -> `10`).
 - **Constant & Copy Propagation:** Substitutes known constants and copies within basic blocks.
 - **Common Subexpression Elimination (CSE):** Reuses an earlier result of the same expression, and forgets it as soon as one of its operands is changed.
 - **Strength Reduction (Machine-Dependent):** `x * 2 -> x + x`, `x * 1 -> x`, `x + 0 -> x`.
 - **Dead-Code Elimination (DCE):** Removes unused compiler temporaries.
+- **Loop Optimization (loop-invariant code motion):** A loop is found from a back edge (a jump to a label above it); the loop body runs from that label to the last jump back to it. `t = x op y` is invariant when `x` and `y` are constants or are never changed inside the loop; such instructions are moved in front of the loop label so they run once. `/` and `%` are not moved (they could fail on zero even when the loop body never runs).
+- **Global Optimization (across basic blocks):** removes unreachable code after `goto`/`return`, jumps to the very next label, and labels that no jump uses (this joins basic blocks, so the local passes can do more in the next round).
+- **DAG-based Optimization:** each straight-line block of the ORIGINAL TAC is turned into a DAG (cut at labels, jumps, `hear`, calls and array accesses). Leaves are starting values (`a0`, `5`), inner nodes are operators, and each node lists the names that hold its value. A shared node is a repeated expression that only needs to be computed once.
 
-See `Test/optimizer_demo.vis` (run with `--phases`).
+See `Test/optimizer_demo.vis` and `Test/loop_demo.vis` (run with `--phases`).
 
 ---
 
 ## Phase 7: Target Code Generation (`cpp/codegen.hpp`, `cpp/vm.hpp`)
 - **Register Allocation:** `R0`–`R7` register descriptor with round-robin eviction. When a temporary loses its register it is saved to memory first (spill), temporaries used after a label/jump/call are also kept in memory, and the registers of the current instruction's operands are pinned so they are not reused mid-instruction.
 - **Instruction Selection & Cost Model:** Each `VisionASM` opcode has a cycle cost (`MOV/ADD/SUB=1`, `LOAD/STORE/JZ/PUSH/OUT/IN=2`, `MUL/ALOAD/ASTORE=3`, `DIV/MOD/CALL=4`).
+- **DAG-based Code Generation:** for every block DAG of the optimized TAC, each operator node is computed once (children before parents), temporaries stay in registers and only changed variables are stored. Variables whose old value is still used in the block are stored last. This is printed as a separate listing per block; `VisionVM` runs the linear code.
 - **Execution:** `VisionVM` simulates registers, memory, arrays and a call stack. It reports runtime errors (division by zero, array index out of range, step limit for endless loops) as `RuntimeError: ...`.
