@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dag.hpp"
 #include "tac.hpp"
 #include <cctype>
 #include <sstream>
@@ -93,6 +94,17 @@ public:
         varToReg_[name] = regName(idx);
         return regName(idx);
     }
+};
+
+// Working state while generating code from one basic-block DAG.
+struct DagGenState {
+    const BlockDAG* dag;
+    TargetResult* res;
+    int* regOfNode;      // register index holding each node (-1 = none)
+    string* savedAs;     // memory name holding each node's value ("" = none)
+    int holder[8];       // node held by each register (-1 = free)
+    bool pinned[8];
+    int cursor;
 };
 
 class TargetCodeGenerator {
@@ -224,7 +236,129 @@ class TargetCodeGenerator {
         return "NOP";
     }
 
+    // ---------- DAG-based code generation (one basic block) ----------
+
+    void dagEmit(DagGenState& st, const string& op, const string& a, const string& b = "", const string& c = "") {
+        TargetInstr ti;
+        ti.opcode = op;
+        ti.operands.push_back(a);
+        if (!b.empty()) ti.operands.push_back(b);
+        if (!c.empty()) ti.operands.push_back(c);
+        ti.cost = costOf(op);
+        st.res->code.push_back(ti);
+        st.res->totalCost += ti.cost;
+    }
+
+    // Get a free register. If all are busy, take one (round robin) that is not
+    // pinned, and save its value to memory first if nothing else keeps it.
+    int dagFreeReg(DagGenState& st) {
+        for (int r = 0; r < 8; r++) {
+            if (st.holder[r] == -1) return r;
+        }
+        int r = st.cursor % 8;
+        for (int tries = 0; tries < 8; tries++) {
+            r = st.cursor % 8;
+            st.cursor++;
+            if (!st.pinned[r]) break;
+        }
+        int old = st.holder[r];
+        if (st.savedAs[old].empty()) {
+            st.savedAs[old] = "_n" + to_string(old);
+            dagEmit(st, "STORE", st.savedAs[old], "R" + to_string(r));
+        }
+        st.regOfNode[old] = -1;
+        st.holder[r] = -1;
+        return r;
+    }
+
+    // Make sure a node's value is in a register (load it if needed).
+    int dagLoad(DagGenState& st, int node) {
+        if (st.regOfNode[node] != -1) return st.regOfNode[node];
+        int r = dagFreeReg(st);
+        const BlockDAGNode& n = st.dag->nodes[node];
+        if (n.op == "leaf" && BlockDAG::isConstant(n.value)) dagEmit(st, "MOV", "R" + to_string(r), n.value);
+        else dagEmit(st, "LOAD", "R" + to_string(r), st.savedAs[node]);
+        st.regOfNode[node] = r;
+        st.holder[r] = node;
+        return r;
+    }
+
+    bool isLeafVariable(const BlockDAG& dag, const string& name) const {
+        for (size_t i = 0; i < dag.nodes.size(); i++) {
+            if (dag.nodes[i].op == "leaf" && dag.nodes[i].value == name) return true;
+        }
+        return false;
+    }
+
+    // Store every variable that holds a node's value. Temporaries are not stored.
+    // pass 0: names that are not starting values used in this block
+    // pass 1: names that ARE starting values (stored last, so their old value
+    //         is still in memory while other nodes are computed/loaded)
+    void dagStoreNames(DagGenState& st, int pass) {
+        const BlockDAG& dag = *st.dag;
+        for (size_t i = 0; i < dag.nodes.size(); i++) {
+            const BlockDAGNode& n = dag.nodes[i];
+            for (size_t k = 0; k < n.names.size(); k++) {
+                const string& name = n.names[k];
+                if (isTemp(name)) continue;
+                if (n.op == "leaf" && n.value == name) continue;      // value did not change
+                if ((pass == 1) != isLeafVariable(dag, name)) continue;
+                int r = dagLoad(st, (int)i);
+                dagEmit(st, "STORE", name, "R" + to_string(r));
+            }
+        }
+    }
+
 public:
+    // DAG-based code generation for one basic block:
+    //   1) compute each operator node once, children before parents
+    //      (shared nodes are computed only once),
+    //   2) store the variables changed by the block.
+    TargetResult generateFromDAG(const BlockDAG& dag) {
+        TargetResult res;
+        size_t n = dag.nodes.size();
+        DagGenState st;
+        st.dag = &dag;
+        st.res = &res;
+        st.regOfNode = new int[n];
+        st.savedAs = new string[n];
+        st.cursor = 0;
+        for (int r = 0; r < 8; r++) { st.holder[r] = -1; st.pinned[r] = false; }
+        for (size_t i = 0; i < n; i++) {
+            st.regOfNode[i] = -1;
+            const BlockDAGNode& node = dag.nodes[i];
+            if (node.op == "leaf") st.savedAs[i] = node.value;
+        }
+
+        for (size_t i = 0; i < n; i++) {
+            const BlockDAGNode& node = dag.nodes[i];
+            if (node.op == "leaf") continue;
+            int rl = dagLoad(st, node.left);
+            st.pinned[rl] = true;
+            int rr = -1;
+            if (node.right != -1) {
+                rr = dagLoad(st, node.right);
+                st.pinned[rr] = true;
+            }
+            int dst = dagFreeReg(st);
+            string opcode;
+            if (node.op == "neg") opcode = "NEG";
+            else if (node.op == "not") opcode = "NOT";
+            else opcode = binopOpcode(node.op);
+            if (rr == -1) dagEmit(st, opcode, "R" + to_string(dst), "R" + to_string(rl));
+            else dagEmit(st, opcode, "R" + to_string(dst), "R" + to_string(rl), "R" + to_string(rr));
+            st.regOfNode[i] = dst;
+            st.holder[dst] = (int)i;
+            for (int r = 0; r < 8; r++) st.pinned[r] = false;
+        }
+        dagStoreNames(st, 0);
+        dagStoreNames(st, 1);
+
+        delete[] st.regOfNode;
+        delete[] st.savedAs;
+        return res;
+    }
+
     TargetResult generate(const TACList& tac) {
         findLongLivedTemps(tac);
         for (size_t i = 0; i < tac.size(); i++) {

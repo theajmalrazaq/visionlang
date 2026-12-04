@@ -1,6 +1,7 @@
 #include "codegen.hpp"
 #include "grammar_tools.hpp"
 #include "lexer.hpp"
+#include "lr_tables.hpp"
 #include "optimizer.hpp"
 #include "parser.hpp"
 #include "semantic.hpp"
@@ -19,16 +20,27 @@ using namespace vision;
 int main(int argc, char** argv) {
     if (argc < 2) {
         cerr << "Usage: ./vision <file.vis> [--phases] [--run]\n";
+        cerr << "       ./vision --grammar      (Phase 3 parsing theory only)\n";
         return 1;
     }
     string filePath;
     bool showPhases = false;
     bool runVm = false;
+    bool grammarOnly = false;
     for (int i = 1; i < argc; i++) {
         string arg = argv[i];
         if (arg == "--phases") showPhases = true;
         else if (arg == "--run") runVm = true;
+        else if (arg == "--grammar") grammarOnly = true;
         else filePath = arg;
+    }
+
+    // Phase 3 theory does not need a source file: FIRST/FOLLOW, LL(1) table,
+    // LR(0)/SLR(1)/CLR(1)/LALR(1) tables, shift-reduce and operator-precedence parsing.
+    if (grammarOnly) {
+        cout << formatGrammarReport();
+        cout << formatLRReport();
+        return 0;
     }
 
     ifstream ifs(filePath);
@@ -64,6 +76,7 @@ int main(int argc, char** argv) {
         cout << "  Parsed Quest: " << ast.name << " | Minds: " << ast.tasks.size()
              << " | Top-level statements: " << ast.statements.size() << "\n";
         cout << formatGrammarReport();
+        cout << formatLRReport();
     }
 
     SemanticAnalyzer sem;
@@ -122,6 +135,26 @@ int main(int argc, char** argv) {
             }
             cout << "\n";
         }
+        // DAG-based optimization: one DAG per basic block. A reused node is a
+        // common subexpression; temporaries that only live inside the DAG never
+        // need to be stored to memory.
+        // Built from the ORIGINAL TAC: a "shared" node is a repeated expression
+        // that only needs to be computed once.
+        cout << "\n  DAG-based Optimization (DAGs of the ORIGINAL TAC, one per straight-line block):\n";
+        int dagBlocks = 0, dagInstr = 0, dagNodes = 0, dagReused = 0;
+        BlockDAGList originalDags = buildDAGs(tac);
+        for (size_t i = 0; i < originalDags.size(); i++) {
+            const BlockDAG& dag = originalDags[i];
+            dagBlocks++;
+            dagInstr += dag.tacCount;
+            dagNodes += (int)dag.nodes.size();
+            dagReused += dag.reused;
+            cout << "    [" << dag.where << "] " << dag.tacCount << " value instr -> "
+                 << dag.nodes.size() << " DAG nodes, " << dag.reused << " shared\n" << dag.format();
+        }
+        cout << "    Total: " << dagBlocks << " block DAG(s), " << dagInstr << " value instr, "
+             << dagNodes << " nodes, " << dagReused << " shared subexpression(s)\n";
+
         cout << "\n  Optimized TAC:\n";
         for (size_t i = 0; i < report.optimizedTac.size(); i++) cout << report.optimizedTac[i].format() << "\n";
     }
@@ -132,6 +165,21 @@ int main(int argc, char** argv) {
         cout << "\n=== PHASE 7: TARGET CODE GENERATION (VisionASM) ===\n";
         cout << "  Total Target Instructions: " << target.code.size() << " | Total Cost: " << target.totalCost << " cycles\n";
         for (size_t i = 0; i < target.code.size(); i++) cout << target.code[i].format() << "\n";
+
+        // DAG-based code generation, block by block. This listing shows how the
+        // DAG of each block is turned into target code (each node computed once,
+        // temporaries kept in registers). VisionVM runs the linear code above.
+        cout << "\n  DAG-based Code Generation (per basic block):\n";
+        int dagCount = 0, dagCost = 0;
+        BlockDAGList optimizedDags = buildDAGs(report.optimizedTac);
+        for (size_t i = 0; i < optimizedDags.size(); i++) {
+            TargetResult part = codegen.generateFromDAG(optimizedDags[i]);
+            cout << "    [" << optimizedDags[i].where << "] (" << part.code.size() << " instr, cost " << part.totalCost << "):\n";
+            for (size_t k = 0; k < part.code.size(); k++) cout << "    " << part.code[k].format() << "\n";
+            dagCount += (int)part.code.size();
+            dagCost += part.totalCost;
+        }
+        cout << "    Total DAG-generated: " << dagCount << " instr, cost " << dagCost << " cycles\n";
     }
 
     if (runVm) {
