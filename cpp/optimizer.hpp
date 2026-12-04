@@ -91,6 +91,29 @@ class TACOptimizer {
         }
     }
 
+    // A CSE key looks like "op|arg1|arg2". This checks if 'name' is arg1 or arg2.
+    static bool keyUsesName(const string& key, const string& name) {
+        size_t p1 = key.find('|');
+        if (p1 == string::npos) return false;
+        size_t p2 = key.find('|', p1 + 1);
+        if (p2 == string::npos) return false;
+        string a = key.substr(p1 + 1, p2 - p1 - 1);
+        string b = key.substr(p2 + 1);
+        return a == name || b == name;
+    }
+
+    // When 'name' gets a new value, every saved expression that reads 'name'
+    // (or was stored in 'name') is no longer valid, so remove it.
+    static void invalidateExprTable(StringMap& table, const string& name) {
+        for (size_t i = table.size(); i-- > 0;) {
+            const string& key = table.entry(i).key;
+            const string& value = table.entry(i).value;
+            if (key == name || value == name || keyUsesName(key, name)) {
+                table.eraseAt(i);
+            }
+        }
+    }
+
     TACList constantFolding(const TACList& code) {
         TACList out;
         int folded = 0;
@@ -204,10 +227,11 @@ class TACOptimizer {
                     elim++;
                     continue;
                 }
-                invalidateEnv(exprTable, ins.result);
-                exprTable[key] = ins.result;
+                invalidateExprTable(exprTable, ins.result);
+                // Do not remember "x = x + 1" style results (x changed, so the key is stale).
+                if (ins.result != ins.arg1 && ins.result != ins.arg2) exprTable[key] = ins.result;
             } else if (!ins.result.empty()) {
-                invalidateEnv(exprTable, ins.result);
+                invalidateExprTable(exprTable, ins.result);
             }
             out.push_back(ins);
         }

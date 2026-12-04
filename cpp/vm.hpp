@@ -71,6 +71,7 @@ class VisionVM {
     StringList inputs_;
     StringSizeMap labels_;
     FuncMap funcs_;
+    const TargetInstr** code_ = nullptr;   // plain array view of program_ (fast jumps)
 
     static Value decodeLit(const string& s) {
         if (s == "true") return Value::makeBool(true);
@@ -82,8 +83,22 @@ class VisionVM {
         return Value::makeInt(stoll(s));
     }
 
+    // Stop runaway programs (e.g. an endless 'hold' loop).
+    static const long long MAX_STEPS = 50000000;
+
+    static size_t checkIndex(const ValueList& arr, long long idx, const string& name) {
+        if (idx < 0 || (size_t)idx >= arr.size()) {
+            throw runtime_error("Array index " + to_string(idx) + " out of range for '" + name +
+                                "' (size " + to_string(arr.size()) + ")");
+        }
+        return (size_t)idx;
+    }
+
 public:
     StringList output;
+    bool printLive = false;   // true: print each 'show' at once (so prompts appear before 'hear')
+
+    ~VisionVM() { delete[] code_; }
 
     VisionVM(const TargetList& prog, const StringList& inputs = StringList())
         : program_(prog), inputs_(inputs) {
@@ -115,10 +130,17 @@ public:
         ValueList argStack;
         CallStack callStack;
 
-        int steps = 0;
-        while (pc < program_.size()) {
-            if (++steps > 200000) throw runtime_error("VisionVM: step limit exceeded");
-            const TargetInstr& ins = program_[pc];
+        // Copy the program into a plain array once, so jumping to an
+        // instruction is fast (the linked list would walk from the head every time).
+        size_t count = program_.size();
+        delete[] code_;
+        code_ = new const TargetInstr*[count];
+        for (size_t i = 0; i < count; i++) code_[i] = &program_[i];
+
+        long long steps = 0;
+        while (pc < count) {
+            if (++steps > MAX_STEPS) throw runtime_error("step limit exceeded (possible infinite loop)");
+            const TargetInstr& ins = *code_[pc];
             const string& op = ins.opcode;
             const StringList& ops = ins.operands;
 
@@ -161,9 +183,11 @@ public:
             } else if (op == "DIV") {
                 const Value& a = regs[ops[1]];
                 const Value& b = regs[ops[2]];
+                if (asDouble(b) == 0.0) throw runtime_error("division by zero");
                 if (a.type == VAL_REAL || b.type == VAL_REAL) regs[ops[0]] = Value::makeReal(asDouble(a) / asDouble(b));
                 else regs[ops[0]] = Value::makeInt(a.intVal / b.intVal);
             } else if (op == "MOD") {
+                if (regs[ops[2]].intVal == 0) throw runtime_error("modulo by zero");
                 regs[ops[0]] = Value::makeInt(regs[ops[1]].intVal % regs[ops[2]].intVal);
             } else if (op == "CMP_GT") regs[ops[0]] = Value::makeBool(asDouble(regs[ops[1]]) > asDouble(regs[ops[2]]));
             else if (op == "CMP_LT") regs[ops[0]] = Value::makeBool(asDouble(regs[ops[1]]) < asDouble(regs[ops[2]]));
@@ -188,9 +212,13 @@ public:
             } else if (op == "ALLOC") {
                 arrays[ops[0]] = ValueList(stoul(ops[1]), Value::makeInt(0));
             } else if (op == "ASTORE") {
-                arrays[ops[0]][(size_t)regs[ops[1]].intVal] = regs[ops[2]];
+                ValueList& arr = arrays[ops[0]];
+                size_t idx = checkIndex(arr, regs[ops[1]].intVal, ops[0]);
+                arr[idx] = regs[ops[2]];
             } else if (op == "ALOAD") {
-                regs[ops[0]] = arrays[ops[1]][(size_t)regs[ops[2]].intVal];
+                ValueList& arr = arrays[ops[1]];
+                size_t idx = checkIndex(arr, regs[ops[2]].intVal, ops[1]);
+                regs[ops[0]] = arr[idx];
             } else if (op == "PUSH") {
                 argStack.push_back(regs[ops[0]]);
             } else if (op == "CALL") {
@@ -225,6 +253,7 @@ public:
                 continue;
             } else if (op == "OUT") {
                 output.push_back(valToString(regs[ops[0]]));
+                if (printLive) cout << output.back() << endl;
             } else if (op == "IN") {
                 string raw;
                 if (!inputs_.empty()) { raw = inputs_.front(); inputs_.erase_at(0); }

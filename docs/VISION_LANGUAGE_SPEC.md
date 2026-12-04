@@ -1,34 +1,40 @@
 # Vision Programming Language — Specification & Compiler Design (Phases 1–7)
 
 **Language Name:** `Vision` (`.vis`)  
-**Theme:** Inspired by Marvel's *Vision Quest* — focused on clarity, identity, logic, and simple, easy-to-speak keywords.
+**Theme:** Inspired by Marvel's *Vision Quest* — focused on clarity, identity, logic, and simple, easy-to-speak keywords.  
+**Implementation:** C++17, header files in `cpp/`, entry point `cpp/main.cpp`.
 
 ---
 
 ## Phase 1: Language Specification and Grammar Design
 
 ### 1.1 Keywords & Reserved Words
-All keywords are short, everyday English words (1–2 syllables) that are easy to speak and directly convey meaning:
+All keywords are short, everyday English words that are easy to speak and directly convey meaning:
 
 | Category | Keywords | Meaning (Vision Quest Theme) |
 | :--- | :--- | :--- |
-| **Program & Functions** | `quest`, `mind`, `give` | Program entry block (`quest`), function (`mind` — Mind Stone), return (`give`) |
-| **Data Types** | `num`, `real`, `char`, `echo`, `truth`, `void` | Integer, Float (`real` = becoming human), Character, String (`echo` = memory echo), Boolean (`truth`), Void (`void` = erased memory) |
+| **Program & Functions** | `quest`, `func`, `giveup` | Program block (`quest`), function (`func`), return (`giveup`) |
+| **Data Types** | `num`, `dec`, `char`, `text`, `truth`, `void` | Integer, Float (`dec` = decimal), Character, String, Boolean, Void |
 | **Boolean Literals** | `true`, `false` | Boolean truth values |
-| **Conditionals** | `sense`, `else` | `if` / `else` branching (Vision sensing conditions) |
+| **Conditionals** | `if`, `else` | `if` / `else` / `else if` branching |
 | **Selection** | `recall`, `trace`, `base` | `switch` / `case` / `default` (recalling memory traces) |
 | **Loops** | `cycle`, `hold`, `act`, `halt`, `next` | `for` (`cycle`), `while` (`hold`), `do-while` (`act ... hold`), `break` (`halt`), `continue` (`next`) |
-| **I/O** | `speak`, `hear` | Output (`print`) and Input (`read`) |
+| **I/O** | `show`, `hear` | Output (`print`) and Input (`read`) |
 | **Logical Operators** | `and`, `or`, `not` | Logical conjunction, disjunction, negation |
+
+> Note: inside `cpp/tokens.hpp` some token *enum names* come from an earlier draft of the
+> keywords (`MIND` = `func`, `GIVE` = `giveup`, `SENSE` = `if`, `SPEAK` = `show`,
+> `ECHO` = `text`, `REAL` = `dec`). The keyword table `getKeywords()` maps the real
+> source words to these tokens.
 
 ### 1.2 Identifiers, Literals, Operators, and Comments
 - **Identifiers:** `[a-zA-Z_][a-zA-Z0-9_]*` (case-sensitive; cannot be a reserved keyword).
 - **Literals:**
   - `num`: `[0-9]+` (e.g., `42`)
-  - `real`: `[0-9]+\.[0-9]+` (e.g., `3.14`)
+  - `dec`: `[0-9]+\.[0-9]+` (e.g., `3.14`)
   - `char`: `'([^'\\\n]|\\.)'` (e.g., `'V'`)
   - `text`: `"([^"\\\n]|\\.)*"` (e.g., `"Westview"`)
-  - `flag`: `true` | `false`
+  - `truth`: `true` | `false`
 - **Operators:**
   - Arithmetic: `+`, `-`, `*`, `/`, `%`
   - Relational: `>`, `<`, `>=`, `<=`, `==`, `!=`
@@ -65,6 +71,8 @@ All keywords are short, everyday English words (1–2 syllables) that are easy t
 <hold_stmt>    ::= "hold" "(" <expr> ")" <block>
 <act_hold_stmt>::= "act" <block> "hold" "(" <expr> ")" ";"
 <cycle_stmt>   ::= "cycle" "(" <cycle_init>? ";" <expr>? ";" <cycle_step>? ")" <block>
+<cycle_init>   ::= <type> <IDENT> "=" <expr> | <lvalue> <assign_op> <expr>
+<cycle_step>   ::= <lvalue> <assign_op> <expr>
 
 <giveup_stmt>  ::= "giveup" <expr>? ";"
 <halt_stmt>    ::= "halt" ";"
@@ -72,6 +80,18 @@ All keywords are short, everyday English words (1–2 syllables) that are easy t
 <show_stmt>    ::= "show" "(" <expr_list>? ")" ";"
 <hear_stmt>    ::= "hear" "(" <lvalue> ")" ";"
 <expr_stmt>    ::= <expr> ";"
+<expr_list>    ::= <expr> ( "," <expr> )*
+
+<expr>         ::= <or_expr>
+<or_expr>      ::= <and_expr> ( "or" <and_expr> )*
+<and_expr>     ::= <eq_expr> ( "and" <eq_expr> )*
+<eq_expr>      ::= <rel_expr> ( ( "==" | "!=" ) <rel_expr> )*
+<rel_expr>     ::= <add_expr> ( ( ">" | "<" | ">=" | "<=" ) <add_expr> )*
+<add_expr>     ::= <mul_expr> ( ( "+" | "-" ) <mul_expr> )*
+<mul_expr>     ::= <unary> ( ( "*" | "/" | "%" ) <unary> )*
+<unary>        ::= ( "-" | "not" ) <unary> | <primary>
+<primary>      ::= <literal> | <IDENT> | <IDENT> "[" <expr> "]"
+                 | <IDENT> "(" <expr_list>? ")" | "(" <expr> ")"
 ```
 
 ### 1.4 Operator Precedence & Associativity (Lowest to Highest)
@@ -85,17 +105,26 @@ All keywords are short, everyday English words (1–2 syllables) that are easy t
 8. Primary: literals, identifiers, `arr[idx]`, `call(...)`, `(expr)`
 
 ### 1.5 Ambiguity Resolution, Left-Recursion Elimination & Left-Factoring
-- **Dangling-Else Resolution:** Vision enforces braced blocks `{ ... }` for `check` and `else` bodies, completely eliminating the classic dangling-else shift/reduce ambiguity by design.
-- **Left-Recursion Elimination:** Left-recursive expression rules (`E -> E + T | T`) are transformed into right-recursive LL(1) rules (`E -> T E'`, `E' -> + T E' | - T E' | ε`).
-- **Left-Factoring:** Statement prefixes starting with `<IDENT>` (assignment vs. function call vs. array access) are factored using lookahead on `(`, `[`, or assignment operators.
+- **Dangling-Else Resolution:** Vision requires braced blocks `{ ... }` for `if` and `else` bodies, so every `else` belongs to exactly one `if`. This removes the classic dangling-else shift/reduce ambiguity by design.
+- **Left-Recursion Elimination:** Left-recursive expression rules (`E -> E + T | T`) are transformed into right-recursive LL(1) rules (`E -> T E'`, `E' -> + T E' | - T E' | ε`). In the parser each `E'` loop is a `while` loop (e.g. `parseAdditive()`), which keeps left associativity.
+- **Left-Factoring:** Statements starting with `<IDENT>` (assignment vs. function call vs. array access) share the same prefix. The parser first reads an expression and then looks at the next token (`=`, `+=`, ... or `;`) to decide.
 
 ### 1.6 Chomsky Hierarchy Classification
-Vision's syntax is classified as a **Type-2 Context-Free Grammar (CFG)** because:
+Vision's syntax is a **Type-2 Context-Free Grammar (CFG)** because:
 - Every production has a single non-terminal on the LHS (`A -> α`).
-- Nested constructs (`{ ... }`, `( ... )`, nested `check`/`for`/`while`) require a pushdown stack (cannot be recognized by a Type-3 Regular Grammar / Finite Automaton).
-- Context-sensitive constraints (type checking, scope rules, declaration-before-use) are enforced in Phase 4 (Semantic Analysis) rather than the CFG itself.
+- Nested constructs (`{ ... }`, `( ... )`, nested `if`/`cycle`/`hold`) need a pushdown stack, so they cannot be recognized by a Type-3 Regular Grammar / Finite Automaton.
+- Context-sensitive rules (type checking, scope rules, declare-before-use) are checked in Phase 4 (Semantic Analysis), not by the CFG itself.
 
-### 1.7 Overall Compiler Architecture
+### 1.7 Language Rules (Semantics)
+- A program is one `quest Name { ... }` block. Functions (`func`) are declared inside it.
+- Functions can use only their parameters and their own local variables (no access to `quest`-level variables).
+- Variables are block-scoped. An inner block may declare a variable with the same name as an outer one (shadowing); the outer variable is not changed.
+- `if`, `hold`, `act-hold` and `cycle` conditions must be of type `truth`.
+- `num` values are automatically widened to `dec` when needed (`dec d = 5;`). `num / num` is integer division.
+- `recall` works on `num`, `char` or `text`. Like C, a `trace` falls through to the next one unless it ends with `halt`.
+- A non-`void` function must reach `giveup <value>;` on every path.
+
+### 1.8 Overall Compiler Architecture
 ```
 Source (.vis)
    │
@@ -103,10 +132,10 @@ Source (.vis)
 [Phase 2: Lexer (Two-Buffer + DFA)] ──► Tokens
    │
    ▼
-[Phase 3: LL(1) Parser] ──────────────► AST
+[Phase 3: LL(1) Recursive-Descent Parser] ──► AST
    │
    ▼
-[Phase 4: Semantic Analyzer + DAG] ───► Validated AST + Symbol Table + DAG
+[Phase 4: Semantic Analyzer + DAG] ───► Checked AST + Symbol Table + SDT Trace + DAG
    │
    ▼
 [Phase 5: TAC Generator] ─────────────► Three-Address Code (TAC)
@@ -120,35 +149,34 @@ Source (.vis)
 
 ---
 
-## Phase 2: Lexical Analysis
-- **Input Buffering:** `InputBuffer` implements a two-buffer sentinel (`\0`) scheme in `vision/lexer.py`.
+## Phase 2: Lexical Analysis (`cpp/tokens.hpp`, `cpp/lexer.hpp`)
+- **Input Buffering:** `InputBuffer` implements a two-buffer sentinel (`\0`) scheme.
 - **Regular Expressions & FSM:**
-  - `IDENT / KEYWORD`: `[a-zA-Z_][a-zA-Z0-9_]*` (keywords matched via `KEYWORDS` lookup table).
+  - `IDENT / KEYWORD`: `[a-zA-Z_][a-zA-Z0-9_]*` (keywords found with the `getKeywords()` lookup table).
   - `INT_LIT`: `[0-9]+`, `REAL_LIT`: `[0-9]+\.[0-9]+`.
-  - `TEXT_LIT` / `CHAR_LIT`: quote-delimited with escape sequence handling (`\n`, `\t`, `\\`, `\"`, `\'`).
+  - `TEXT_LIT` / `CHAR_LIT`: quote-delimited with escape sequences (`\n`, `\t`, `\\`, `\"`, `\'`).
   - `OP`: `+=`, `-=`, `*=`, `/=`, `>=`, `<=`, `==`, `!=`, `+`, `-`, `*`, `/`, `%`, `>`, `<`, `=`.
-- **Lexical Errors:** Unterminated strings/chars/comments, malformed reals (`3.`), and invalid characters are recorded with exact `line:column` coordinates.
+- **Lexical Errors:** Unterminated strings/chars/comments, malformed reals (`3.`), and invalid characters are reported with exact `line:column`. See `Test/error_lexical.vis`.
 
 ---
 
-## Phase 3: Syntax Analysis
-- **Recursive Descent LL(1) Parser:** Implemented in `vision/parser.py` with panic-mode synchronization on `;`, `}`, and statement keywords.
-- **Grammar Theory Demonstrator:** `vision/grammar_tools.py` programmatically computes and prints:
-  - `FIRST` and `FOLLOW` sets
-  - `LL(1)` parsing table
-  - `LR(0)` / `SLR(1)` canonical item sets and `GOTO` transitions
+## Phase 3: Syntax Analysis (`cpp/parser.hpp`, `cpp/grammar_tools.hpp`)
+- **Recursive Descent LL(1) Parser:** one function per grammar rule, with panic-mode recovery that skips to `;`, `}` or a statement keyword. See `Test/error_syntax.vis`.
+- **Grammar Theory Demonstrator:** `grammar_tools.hpp` computes and prints the `FIRST` and `FOLLOW` sets of the LL(1) expression grammar (`--phases`).
 
 ---
 
-## Phase 4: Syntax-Directed Translation & Semantic Analysis
-- **Symbol Table & Scopes:** Nested `Scope` chain (`global -> task -> block/loop`). Detects undeclared and redeclared identifiers.
-- **Type Checking & Conversion:** Enforces type compatibility across assignments, conditions (`flag`), array indices (`num`), and `return` statements; performs implicit widening `num -> real`.
-- **Overloading:** Supports `task` overloading by parameter type signature (name mangling `name__t1_t2`) and `+` operator overloading (`num + num`, `real + real`, `text + text`).
-- **AST & Expression DAG:** `ExpressionDAGBuilder` constructs a deduplicated DAG for expressions; `sdt_trace` logs S-attributed and L-attributed evaluations.
+## Phase 4: Syntax-Directed Translation & Semantic Analysis (`cpp/semantic.hpp`)
+- **Symbol Table & Scopes:** Nested `Scope` chain (`global -> func -> block/loop`). Detects undeclared and redeclared identifiers.
+- **Type Checking & Conversion:** Checks assignments, conditions (`truth`), array indices (`num`) and `giveup` values; widens `num -> dec`.
+- **Function Return Check:** a non-`void` `func` must return on every path (`if` needs both branches to return).
+- **Overloading:** `func` overloading by parameter types (name mangling `name__t1_t2`) and `+` operator overloading (`num + num`, `dec + dec`, `text + text`).
+- **AST, SDT & Expression DAG:** `ExpressionDAGBuilder` builds a shared DAG for expressions. `sdtTrace` logs S-attributed (computed from children, e.g. expression types) and L-attributed (inherited from context, e.g. declared types) evaluations. Both are printed with `--phases`.
+- See `Test/error_semantic.vis` for every error kind.
 
 ---
 
-## Phase 5: Intermediate Code Generation (TAC)
+## Phase 5: Intermediate Code Generation (`cpp/tac.hpp`)
 Translates all constructs into Three-Address Code (`TACInstr`):
 - `ASSIGN`, `BINOP`, `UNARY`
 - `LABEL`, `GOTO`, `IF_FALSE`, `IF_TRUE`
@@ -156,21 +184,24 @@ Translates all constructs into Three-Address Code (`TACInstr`):
 - `ARR_ALLOC`, `ARR_STORE`, `ARR_LOAD`
 - `SHOW`, `ASK`, `ASK_ARR`
 
+Shadowed variables get a unique TAC name (`x__1`) so an inner `x` never overwrites an outer `x`. See `Test/scope_demo.vis`.
+
 ---
 
-## Phase 6: Code Optimization
-Implemented in `vision/optimizer.py`:
-- **Basic Blocks & CFG:** Splits TAC at leaders/jumps and links successor blocks.
-- **Constant Folding:** Evaluates constant expressions at compile time (e.g., `2 + 3 * 4` -> `14`).
+## Phase 6: Code Optimization (`cpp/optimizer.hpp`)
+Runs 3 rounds of the passes below and prints the original and optimized TAC:
+- **Basic Blocks & CFG:** Splits TAC at leaders/jumps and links successor blocks (printed as `B0 -> B4, B1`).
+- **Constant Folding:** Evaluates constant expressions at compile time (e.g., `2 * 3 + 4` -> `10`).
 - **Constant & Copy Propagation:** Substitutes known constants and copies within basic blocks.
-- **Common Subexpression Elimination (CSE):** Reuses previously computed expressions.
+- **Common Subexpression Elimination (CSE):** Reuses an earlier result of the same expression, and forgets it as soon as one of its operands is changed.
 - **Strength Reduction (Machine-Dependent):** `x * 2 -> x + x`, `x * 1 -> x`, `x + 0 -> x`.
 - **Dead-Code Elimination (DCE):** Removes unused compiler temporaries.
 
+See `Test/optimizer_demo.vis` (run with `--phases`).
+
 ---
 
-## Phase 7: Target Code Generation (`VisionASM`)
-Implemented in `vision/codegen.py` and executed by `vision/vm.py`:
-- **Register Allocation:** `R0`–`R7` register descriptor with round-robin spill eviction.
-- **Instruction Selection & Cost Model:** Each `VisionASM` opcode has an explicit cycle cost (`MOV=1`, `ADD/SUB=1`, `LOAD/STORE=2`, `MUL=3`, `DIV/MOD=4`, `CALL=4`).
-- **Execution:** `VisionVM` simulates registers, memory, arrays, and call stack to run the compiled target code.
+## Phase 7: Target Code Generation (`cpp/codegen.hpp`, `cpp/vm.hpp`)
+- **Register Allocation:** `R0`–`R7` register descriptor with round-robin eviction. When a temporary loses its register it is saved to memory first (spill), temporaries used after a label/jump/call are also kept in memory, and the registers of the current instruction's operands are pinned so they are not reused mid-instruction.
+- **Instruction Selection & Cost Model:** Each `VisionASM` opcode has a cycle cost (`MOV/ADD/SUB=1`, `LOAD/STORE/JZ/PUSH/OUT/IN=2`, `MUL/ALOAD/ASTORE=3`, `DIV/MOD/CALL=4`).
+- **Execution:** `VisionVM` simulates registers, memory, arrays and a call stack. It reports runtime errors (division by zero, array index out of range, step limit for endless loops) as `RuntimeError: ...`.

@@ -1,0 +1,14 @@
+// Expected: SemanticError messages
+quest SemError {
+    func num twice(num n) {
+        show(n);                  // no 'giveup' -> error
+    }
+
+    num x = 1;
+    num x = 2;                    // redeclared
+    show(y);                      // undeclared
+    truth ok = 5;                 // num -> truth not allowed
+    text t = "a" * 2;             // '*' on text
+    halt;                         // 'halt' outside loop/recall
+    show(twice(1, 2));            // no matching overload
+}

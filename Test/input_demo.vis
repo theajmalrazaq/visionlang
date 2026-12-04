@@ -1,0 +1,20 @@
+// Vision Input Demo: hear (input) + show (output)
+// Run: ./vision Test/input_demo.vis --run   then type a number and a name
+quest InputDemo {
+    num age;
+    text hero;
+
+    show("Enter your age:");
+    hear(age);
+    show("Enter your hero name:");
+    hear(hero);
+
+    if (age >= 18) {
+        show("Welcome, " + hero + " (adult)");
+    } else {
+        show("Welcome, " + hero + " (junior)");
+    }
+
+    dec half = age / 2.0;
+    show(half);
+}

@@ -167,6 +167,21 @@ class SemanticAnalyzer {
         }
     }
 
+    // Returns true if this list of statements always reaches a 'giveup'.
+    // Rules: a 'giveup' returns; an if/else returns only if BOTH sides return;
+    // a { block } returns if its statements return. Loops are not trusted
+    // because their body may run zero times.
+    bool alwaysReturns(const StmtList& list) {
+        for (size_t i = 0; i < list.size(); i++) {
+            const Stmt* s = list[i];
+            if (s->kind == STMT_RETURN) return true;
+            if (s->kind == STMT_BLOCK && alwaysReturns(s->statements)) return true;
+            if (s->kind == STMT_CHECK && !s->elseBody.empty() &&
+                alwaysReturns(s->thenBody) && alwaysReturns(s->elseBody)) return true;
+        }
+        return false;
+    }
+
     void analyzeStmt(Stmt* stmt) {
         switch (stmt->kind) {
             case STMT_BLOCK:
@@ -453,6 +468,10 @@ public:
                 declareSymbol(t.params[j].name, t.params[j].typeName, "param", t.params[j].line, t.params[j].column);
             }
             for (size_t j = 0; j < t.body.size(); j++) analyzeStmt(t.body[j]);
+            if (t.returnType != "void" && !alwaysReturns(t.body)) {
+                error("func '" + t.name + "' must end with 'giveup' of type '" + t.returnType +
+                      "' on every path", t.line, t.column);
+            }
             inTask_ = false;
             popScope();
         }

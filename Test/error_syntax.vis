@@ -1,0 +1,7 @@
+// Expected: SyntaxError messages (missing expression, missing ')')
+quest SyntaxError {
+    num x = ;
+    if (x > 1 {
+        show(x);
+    }
+}

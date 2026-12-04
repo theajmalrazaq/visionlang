@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 using namespace std;
@@ -79,7 +80,19 @@ int main(int argc, char** argv) {
             if (s.arraySize > 0) cout << "[" << s.arraySize << "]";
             cout << " (line " << s.line << ")\n";
         }
-        cout << "  Expression DAG Nodes: " << sem.dagBuilder.nodes.size() << "\n";
+        cout << "\n  SDT Trace (S-attributed / L-attributed evaluation):\n";
+        for (size_t i = 0; i < sem.sdtTrace.size(); i++) cout << "    " << sem.sdtTrace[i] << "\n";
+
+        cout << "\n  Expression DAG (" << sem.dagBuilder.nodes.size() << " shared nodes):\n";
+        for (size_t i = 0; i < sem.dagBuilder.nodes.size(); i++) {
+            const DAGNode& n = sem.dagBuilder.nodes[i];
+            cout << "    n" << n.id << ": " << n.op;
+            if (!n.value.empty()) cout << " " << n.value;
+            if (n.left != -1) cout << "  left=n" << n.left;
+            if (n.right != -1) cout << "  right=n" << n.right;
+            if (!n.typeName.empty()) cout << "  : " << n.typeName;
+            cout << "\n";
+        }
     }
 
     TACGenerator tacGen(sem.resolvedCalls);
@@ -97,6 +110,18 @@ int main(int argc, char** argv) {
         cout << "  Optimized TAC instructions: " << report.optimizedCount << "\n";
         cout << "  Basic Blocks (CFG)        : " << report.blocks.size() << "\n";
         for (size_t i = 0; i < report.appliedPasses.size(); i++) cout << "    - " << report.appliedPasses[i] << "\n";
+
+        cout << "\n  Control-Flow Graph (block -> successors):\n";
+        for (size_t i = 0; i < report.blocks.size(); i++) {
+            const BasicBlock& b = report.blocks[i];
+            cout << "    B" << b.id << " [" << b.label << "] (" << b.instrs.size() << " instr) -> ";
+            if (b.succs.empty()) cout << "exit";
+            for (size_t k = 0; k < b.succs.size(); k++) {
+                if (k) cout << ", ";
+                cout << "B" << b.succs[k];
+            }
+            cout << "\n";
+        }
         cout << "\n  Optimized TAC:\n";
         for (size_t i = 0; i < report.optimizedTac.size(); i++) cout << report.optimizedTac[i].format() << "\n";
     }
@@ -110,10 +135,15 @@ int main(int argc, char** argv) {
     }
 
     if (runVm) {
-        VisionVM vm(target.code);
-        StringList out = vm.run();
         if (showPhases) cout << "\n=== EXECUTION OUTPUT (VisionVM) ===\n";
-        for (size_t i = 0; i < out.size(); i++) cout << out[i] << "\n";
+        VisionVM vm(target.code);
+        vm.printLive = true;   // print each 'show' immediately
+        try {
+            vm.run();
+        } catch (const runtime_error& e) {
+            cerr << "RuntimeError: " << e.what() << "\n";
+            return 1;
+        }
     }
     return 0;
 }

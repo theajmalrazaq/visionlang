@@ -41,6 +41,7 @@ struct TACInstr {
 };
 
 MAKE_LINKED_LIST(TACList, TACInstr)
+MAKE_LINKED_LIST(RenameScopeList, StringMap)
 
 class TACGenerator {
     TACList instructions_;
@@ -50,27 +51,68 @@ class TACGenerator {
     StringList skipStack_;
     const ExprStrMap& resolvedCalls_;
 
+    // Scope handling for variable shadowing.
+    // Each scope maps a source name (x) to the name used in TAC (x or x__2).
+    RenameScopeList scopes_;
+    int renameCount_ = 0;
+
     string newTemp() { return "t" + to_string(++tempCount_); }
     string newLabel(const string& prefix = "L") { return prefix + to_string(++labelCount_); }
     void emit(const TACInstr& ins) { instructions_.push_back(ins); }
 
+    void enterScope() { scopes_.push_back(StringMap()); }
+    void exitScope() { if (!scopes_.empty()) scopes_.pop_back(); }
+
+    // Find the TAC name of a variable, starting from the innermost scope.
+    string varName(const string& name) {
+        for (size_t i = scopes_.size(); i-- > 0;) {
+            const string* found = scopes_[i].findPtr(name);
+            if (found) return *found;
+        }
+        return name;
+    }
+
+    // Declare a variable in the current scope. If an outer scope already has a
+    // variable with the same name, the new one gets a different TAC name
+    // (x__1, x__2, ...) so it does not overwrite the outer variable.
+    string declareVar(const string& name) {
+        bool alreadyVisible = false;
+        for (size_t i = 0; i < scopes_.size(); i++) {
+            if (scopes_[i].has(name)) alreadyVisible = true;
+        }
+        string tacName = name;
+        if (alreadyVisible) tacName = name + "__" + to_string(++renameCount_);
+        if (!scopes_.empty()) scopes_.back()[name] = tacName;
+        return tacName;
+    }
+
+    // Generate a list of statements inside its own scope.
+    void genScopedList(const StmtList& list) {
+        enterScope();
+        for (size_t i = 0; i < list.size(); i++) genStmt(list[i]);
+        exitScope();
+    }
+
     void genStmt(const Stmt* stmt) {
         switch (stmt->kind) {
             case STMT_BLOCK:
-                for (size_t i = 0; i < stmt->statements.size(); i++) genStmt(stmt->statements[i]);
+                genScopedList(stmt->statements);
                 break;
 
-            case STMT_VAR_DECL:
+            case STMT_VAR_DECL: {
+                string name = declareVar(stmt->name);
                 if (stmt->init != nullptr) {
-                    emit({"ASSIGN", genExpr(stmt->init), "", "", stmt->name});
+                    emit({"ASSIGN", genExpr(stmt->init), "", "", name});
                 }
                 break;
+            }
 
             case STMT_ARRAY_DECL: {
+                string name = declareVar(stmt->name);
                 int sz = (stmt->size != -1) ? stmt->size : (int)stmt->elements.size();
-                emit({"ARR_ALLOC", to_string(sz), "", "", stmt->name});
+                emit({"ARR_ALLOC", to_string(sz), "", "", name});
                 for (size_t i = 0; i < stmt->elements.size(); i++) {
-                    emit({"ARR_STORE", to_string(i), genExpr(stmt->elements[i]), "", stmt->name});
+                    emit({"ARR_STORE", to_string(i), genExpr(stmt->elements[i]), "", name});
                 }
                 break;
             }
@@ -84,9 +126,9 @@ class TACGenerator {
                     rhs = tmp;
                 }
                 if (stmt->target->kind == EXPR_IDENT) {
-                    emit({"ASSIGN", rhs, "", "", stmt->target->name});
+                    emit({"ASSIGN", rhs, "", "", varName(stmt->target->name)});
                 } else if (stmt->target->kind == EXPR_ARRAY) {
-                    emit({"ARR_STORE", genExpr(stmt->target->index), rhs, "", stmt->target->name});
+                    emit({"ARR_STORE", genExpr(stmt->target->index), rhs, "", varName(stmt->target->name)});
                 }
                 break;
             }
@@ -97,14 +139,14 @@ class TACGenerator {
                 string cond = genExpr(stmt->condition);
                 if (!stmt->elseBody.empty()) {
                     emit({"IF_FALSE", cond, "", "", elseLbl});
-                    for (size_t i = 0; i < stmt->thenBody.size(); i++) genStmt(stmt->thenBody[i]);
+                    genScopedList(stmt->thenBody);
                     emit({"GOTO", "", "", "", endLbl});
                     emit({"LABEL", "", "", "", elseLbl});
-                    for (size_t i = 0; i < stmt->elseBody.size(); i++) genStmt(stmt->elseBody[i]);
+                    genScopedList(stmt->elseBody);
                     emit({"LABEL", "", "", "", endLbl});
                 } else {
                     emit({"IF_FALSE", cond, "", "", endLbl});
-                    for (size_t i = 0; i < stmt->thenBody.size(); i++) genStmt(stmt->thenBody[i]);
+                    genScopedList(stmt->thenBody);
                     emit({"LABEL", "", "", "", endLbl});
                 }
                 break;
@@ -129,7 +171,7 @@ class TACGenerator {
                 emit({"GOTO", "", "", "", defaultIdx != -1 ? cLabels[defaultIdx] : endLbl});
                 for (size_t i = 0; i < stmt->clauses.size(); i++) {
                     emit({"LABEL", "", "", "", cLabels[i]});
-                    for (size_t j = 0; j < stmt->clauses[i].body.size(); j++) genStmt(stmt->clauses[i].body[j]);
+                    genScopedList(stmt->clauses[i].body);
                 }
                 emit({"LABEL", "", "", "", endLbl});
                 breakStack_.pop_back();
@@ -142,7 +184,7 @@ class TACGenerator {
                 skipStack_.push_back(startLbl);
                 emit({"LABEL", "", "", "", startLbl});
                 emit({"IF_FALSE", genExpr(stmt->condition), "", "", endLbl});
-                for (size_t i = 0; i < stmt->body.size(); i++) genStmt(stmt->body[i]);
+                genScopedList(stmt->body);
                 emit({"GOTO", "", "", "", startLbl});
                 emit({"LABEL", "", "", "", endLbl});
                 skipStack_.pop_back();
@@ -155,7 +197,7 @@ class TACGenerator {
                 breakStack_.push_back(endLbl);
                 skipStack_.push_back(condLbl);
                 emit({"LABEL", "", "", "", startLbl});
-                for (size_t i = 0; i < stmt->body.size(); i++) genStmt(stmt->body[i]);
+                genScopedList(stmt->body);
                 emit({"LABEL", "", "", "", condLbl});
                 emit({"IF_TRUE", genExpr(stmt->condition), "", "", startLbl});
                 emit({"LABEL", "", "", "", endLbl});
@@ -165,6 +207,8 @@ class TACGenerator {
             }
 
             case STMT_FOR: {
+                // The cycle-init variable and the body share one scope (same as Phase 4).
+                enterScope();
                 if (stmt->forInit != nullptr) genStmt(stmt->forInit);
                 string condLbl = newLabel("L_cycle_cond"), stepLbl = newLabel("L_cycle_step"), endLbl = newLabel("L_cycle_end");
                 breakStack_.push_back(endLbl);
@@ -178,6 +222,7 @@ class TACGenerator {
                 emit({"LABEL", "", "", "", endLbl});
                 skipStack_.pop_back();
                 breakStack_.pop_back();
+                exitScope();
                 break;
             }
 
@@ -198,8 +243,8 @@ class TACGenerator {
                 break;
 
             case STMT_ASK:
-                if (stmt->target->kind == EXPR_IDENT) emit({"ASK", "", "", "", stmt->target->name});
-                else if (stmt->target->kind == EXPR_ARRAY) emit({"ASK_ARR", genExpr(stmt->target->index), "", "", stmt->target->name});
+                if (stmt->target->kind == EXPR_IDENT) emit({"ASK", "", "", "", varName(stmt->target->name)});
+                else if (stmt->target->kind == EXPR_ARRAY) emit({"ASK_ARR", genExpr(stmt->target->index), "", "", varName(stmt->target->name)});
                 break;
 
             case STMT_EXPR:
@@ -214,16 +259,19 @@ class TACGenerator {
             if (expr->typeName == "dec") {
                 ostringstream os;
                 os << expr->realVal;
-                return os.str();
+                string text = os.str();
+                // Keep a '.' so later phases still see a decimal (7.0 must not become 7).
+                if (text.find('.') == string::npos && text.find('e') == string::npos) text += ".0";
+                return text;
             }
             if (expr->typeName == "truth") return expr->boolVal ? "true" : "false";
             if (expr->typeName == "char") return "'" + expr->strVal + "'";
             return "\"" + expr->strVal + "\"";
         }
-        if (expr->kind == EXPR_IDENT) return expr->name;
+        if (expr->kind == EXPR_IDENT) return varName(expr->name);
         if (expr->kind == EXPR_ARRAY) {
             string tmp = newTemp();
-            emit({"ARR_LOAD", expr->name, genExpr(expr->index), "", tmp});
+            emit({"ARR_LOAD", varName(expr->name), genExpr(expr->index), "", tmp});
             return tmp;
         }
         if (expr->kind == EXPR_UNARY) {
@@ -255,7 +303,7 @@ public:
 
     TACList generate(const Program& prog) {
         emit({"FUNC_BEGIN", "", "", "", "quest_" + prog.name});
-        for (size_t i = 0; i < prog.statements.size(); i++) genStmt(prog.statements[i]);
+        genScopedList(prog.statements);
         emit({"FUNC_END", "", "", "", "quest_" + prog.name});
         for (size_t i = 0; i < prog.tasks.size(); i++) {
             const TaskDecl& t = prog.tasks[i];
@@ -269,7 +317,11 @@ public:
             TACInstr fb{"FUNC_BEGIN", "", "", "", mangled};
             fb.params = pNames;
             emit(fb);
-            for (size_t j = 0; j < t.body.size(); j++) genStmt(t.body[j]);
+            // Parameters live in the function's outer scope, the body sits inside it.
+            enterScope();
+            for (size_t j = 0; j < t.params.size(); j++) declareVar(t.params[j].name);
+            genScopedList(t.body);
+            exitScope();
             emit({"FUNC_END", "", "", "", mangled});
         }
         return instructions_;

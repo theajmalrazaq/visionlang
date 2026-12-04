@@ -41,6 +41,7 @@ struct TargetResult {
 class RegisterAllocator {
     StringMap varToReg_;
     string regToVar_[8];
+    bool pinned_[8] = {false, false, false, false, false, false, false, false};
     int cursor_ = 0;
 
     static string regName(int idx) {
@@ -48,15 +49,26 @@ class RegisterAllocator {
     }
 
 public:
+    // Name that lost its register in the last getReg() call ("" if none).
+    // The code generator must save it to memory if it is still needed.
+    string lastEvicted;
+
     void reset() {
         varToReg_.clear();
         for (int i = 0; i < 8; i++) regToVar_[i] = "";
+        unpinAll();
         cursor_ = 0;
+        lastEvicted = "";
     }
+
+    // A pinned register is in use by the current instruction and must not be taken.
+    void pin(const string& reg) { pinned_[stoi(reg.substr(1))] = true; }
+    void unpinAll() { for (int i = 0; i < 8; i++) pinned_[i] = false; }
 
     bool hasVar(const string& name) const { return varToReg_.has(name); }
 
     string getReg(const string& name) {
+        lastEvicted = "";
         const string* found = varToReg_.findPtr(name);
         if (found) return *found;
         for (int i = 0; i < 8; i++) {
@@ -66,9 +78,17 @@ public:
                 return regName(i);
             }
         }
+        // All registers full: take the next one (round robin) that is not pinned.
         int idx = cursor_ % 8;
-        cursor_++;
-        if (!regToVar_[idx].empty()) varToReg_.eraseKey(regToVar_[idx]);
+        for (int tries = 0; tries < 8; tries++) {
+            idx = cursor_ % 8;
+            cursor_++;
+            if (!pinned_[idx]) break;
+        }
+        if (!regToVar_[idx].empty()) {
+            lastEvicted = regToVar_[idx];
+            varToReg_.eraseKey(regToVar_[idx]);
+        }
         regToVar_[idx] = name;
         varToReg_[name] = regName(idx);
         return regName(idx);
@@ -78,6 +98,49 @@ public:
 class TargetCodeGenerator {
     TargetList code_;
     RegisterAllocator regAlloc_;
+    StringSet keepInMemory_;   // temporaries that are used after a jump/label/call
+
+    // Get a register for 'name'. If another temporary had to give up that
+    // register, save the old temporary to memory first (a "spill").
+    string allocReg(const string& name) {
+        string reg = regAlloc_.getReg(name);
+        if (isTemp(regAlloc_.lastEvicted)) emit("STORE", regAlloc_.lastEvicted, reg);
+        return reg;
+    }
+
+    // After a temporary gets its value, also save it to memory when it is
+    // needed later in another basic block (registers are reset at labels/calls).
+    void afterDefine(const string& name, const string& reg) {
+        if (isTemp(name) && keepInMemory_.contains(name)) emit("STORE", name, reg);
+    }
+
+    // Does this TAC instruction read 'name'? (operands are always in arg1/arg2)
+    static bool usesName(const TACInstr& ins, const string& name) {
+        return ins.arg1 == name || ins.arg2 == name;
+    }
+
+    static bool isBoundary(const string& op) {
+        return op == "LABEL" || op == "GOTO" || op == "IF_FALSE" || op == "IF_TRUE" || op == "CALL";
+    }
+
+    // Find temporaries whose value must survive a label, jump or call.
+    void findLongLivedTemps(const TACList& tac) {
+        size_t n = tac.size();
+        const TACInstr** list = new const TACInstr*[n];
+        for (size_t i = 0; i < n; i++) list[i] = &tac[i];
+
+        for (size_t i = 0; i < n; i++) {
+            const string& t = list[i]->result;
+            if (!isTemp(t)) continue;
+            bool crossed = false;
+            for (size_t j = i + 1; j < n; j++) {
+                if (list[j]->op == "FUNC_END") break;
+                if (usesName(*list[j], t) && crossed) keepInMemory_.insert(t);
+                if (isBoundary(list[j]->op)) crossed = true;
+            }
+        }
+        delete[] list;
+    }
 
     static int costOf(const string& op) {
         if (op == "LABEL" || op == "FUNC" || op == "ENDFUNC") return 0;
@@ -127,15 +190,20 @@ class TargetCodeGenerator {
         code_.push_back(ti);
     }
 
+    // Put a value into a register and pin it, so the same instruction
+    // cannot take this register again for its other operand.
     string loadOperand(const string& val) {
+        string reg;
         if (isLiteral(val)) {
-            string reg = regAlloc_.getReg("__imm_" + val);
+            reg = allocReg("__imm_" + val);
             emit("MOV", reg, val);
-            return reg;
+        } else if (regAlloc_.hasVar(val)) {
+            reg = regAlloc_.getReg(val);
+        } else {
+            reg = allocReg(val);
+            emit("LOAD", reg, val);
         }
-        if (regAlloc_.hasVar(val)) return regAlloc_.getReg(val);
-        string reg = regAlloc_.getReg(val);
-        emit("LOAD", reg, val);
+        regAlloc_.pin(reg);
         return reg;
     }
 
@@ -158,8 +226,10 @@ class TargetCodeGenerator {
 
 public:
     TargetResult generate(const TACList& tac) {
+        findLongLivedTemps(tac);
         for (size_t i = 0; i < tac.size(); i++) {
             const TACInstr& ins = tac[i];
+            regAlloc_.unpinAll();
             if (ins.op == "FUNC_BEGIN") {
                 regAlloc_.reset();
                 StringList ops;
@@ -181,23 +251,26 @@ public:
             } else if (ins.op == "ASSIGN") {
                 string r;
                 if (isLiteral(ins.arg1)) {
-                    r = regAlloc_.getReg(ins.result);
+                    r = allocReg(ins.result);
                     emit("MOV", r, ins.arg1);
                 } else {
                     string src = loadOperand(ins.arg1);
-                    r = regAlloc_.getReg(ins.result);
+                    r = allocReg(ins.result);
                     if (r != src) emit("MOV", r, src);
                 }
                 if (!isTemp(ins.result)) emit("STORE", ins.result, r);
+                else afterDefine(ins.result, r);
             } else if (ins.op == "UNARY") {
                 string src = loadOperand(ins.arg2);
-                string dst = regAlloc_.getReg(ins.result);
+                string dst = allocReg(ins.result);
                 emit(ins.arg1 == "-" ? "NEG" : "NOT", dst, src);
+                afterDefine(ins.result, dst);
             } else if (ins.op == "BINOP") {
                 string r1 = loadOperand(ins.arg1);
                 string r2 = loadOperand(ins.arg2);
-                string dst = regAlloc_.getReg(ins.result);
+                string dst = allocReg(ins.result);
                 emit(binopOpcode(ins.binOp), dst, r1, r2);
+                afterDefine(ins.result, dst);
             } else if (ins.op == "ARR_ALLOC") {
                 emit("ALLOC", ins.result, ins.arg1);
             } else if (ins.op == "ARR_STORE") {
@@ -206,26 +279,28 @@ public:
                 emit("ASTORE", ins.result, ri, rv);
             } else if (ins.op == "ARR_LOAD") {
                 string ri = loadOperand(ins.arg2);
-                string dst = regAlloc_.getReg(ins.result);
+                string dst = allocReg(ins.result);
                 emit("ALOAD", dst, ins.arg1, ri);
+                afterDefine(ins.result, dst);
             } else if (ins.op == "PARAM") {
                 emit("PUSH", loadOperand(ins.arg1));
             } else if (ins.op == "CALL") {
                 regAlloc_.reset();
                 string dst = ins.result.empty() ? "_" : regAlloc_.getReg(ins.result);
                 emit("CALL", dst, ins.arg1, ins.arg2);
+                if (!ins.result.empty()) afterDefine(ins.result, dst);
             } else if (ins.op == "RETURN") {
                 if (!ins.arg1.empty()) emit("RET", loadOperand(ins.arg1));
                 else emit("RET");
             } else if (ins.op == "SHOW") {
                 emit("OUT", loadOperand(ins.arg1));
             } else if (ins.op == "ASK") {
-                string dst = regAlloc_.getReg(ins.result);
+                string dst = allocReg(ins.result);
                 emit("IN", dst);
                 emit("STORE", ins.result, dst);
             } else if (ins.op == "ASK_ARR") {
                 string ri = loadOperand(ins.arg1);
-                string tmp = regAlloc_.getReg("__ask_tmp");
+                string tmp = allocReg("__ask_tmp");
                 emit("IN", tmp);
                 emit("ASTORE", ins.result, ri, tmp);
             }

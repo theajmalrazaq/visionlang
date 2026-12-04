@@ -1,0 +1,24 @@
+// Vision Optimizer Demo (Phase 6)
+// Run with --phases and compare ORIGINAL TAC with Optimized TAC.
+quest OptDemo {
+    num a;
+    num b;
+    hear(a);
+    hear(b);
+
+    num k = 2 * 3 + 4;        // Constant Folding  -> k = 10
+    num c = k;                // Constant Propagation -> c = 10
+    num x = a + b;            // computed once
+    num y = a + b;            // CSE: reuses x's value (a, b unchanged)
+    num z = a * 2;            // Strength Reduction: a * 2 -> a + a
+    num w = b * 1;            // Strength Reduction: b * 1 -> b
+    hear(a);                  // a changes here ...
+    num v = a + b;            // ... so this must NOT reuse the old a + b
+
+    show(c);
+    show(x);
+    show(y);
+    show(z);
+    show(w);
+    show(v);
+}

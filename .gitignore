@@ -1,4 +1,7 @@
 vision
+vision.exe
 test_vision
+*.exe
 *.o
 *.out
+phases.txt

@@ -1,0 +1,5 @@
+// Expected: LexicalError messages (invalid character, unterminated string)
+quest LexError {
+    num x = 5 @ 3;
+    text s = "never closed;
+}
